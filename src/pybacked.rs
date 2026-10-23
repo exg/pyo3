@@ -301,18 +301,11 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyBackedBytes {
         } else if let Ok(bytearray) = obj.cast::<PyByteArray>() {
             Ok(Self::from(bytearray.to_owned()))
         } else {
-            Err(CastError::new(
-                obj,
-                PyTuple::new(
-                    obj.py(),
-                    [
-                        PyBytes::type_object(obj.py()),
-                        PyByteArray::type_object(obj.py()),
-                    ],
-                )
-                .unwrap()
-                .into_any(),
-            ))
+            Err(CastError::new(obj, |py| {
+                PyTuple::new(py, [PyBytes::type_object(py), PyByteArray::type_object(py)])
+                    .unwrap()
+                    .into_any()
+            }))
         }
     }
 }

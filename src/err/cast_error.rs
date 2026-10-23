@@ -1,4 +1,3 @@
-use crate::platform::prelude::*;
 use alloc::borrow::Cow;
 
 use crate::{
@@ -9,14 +8,15 @@ use crate::{
     },
 };
 
+type ClassInfoResolver = for<'py> fn(Python<'py>) -> Bound<'py, PyAny>;
+
 /// Error that indicates an object was not an instance of a given target type.
-#[derive(Debug)]
 pub struct CastError<'a, 'py> {
     /// The original object that failed the `isinstance` check.
     from: Borrowed<'a, 'py, PyAny>,
     /// The type we tried (and failed) to convert to.
     /// (see `PyTypeCheck::classinfo_object`)
-    classinfo: Bound<'py, PyAny>,
+    classinfo: ClassInfoResolver,
 }
 
 impl<'a, 'py> CastError<'a, 'py> {
@@ -27,7 +27,7 @@ impl<'a, 'py> CastError<'a, 'py> {
     /// valid `classinfo` values are those which can be used with `isinstance`, such as `type`
     /// objects, tuples of `type` objects, or `typing.Union` instances.
     #[inline]
-    pub fn new(from: Borrowed<'a, 'py, PyAny>, classinfo: Bound<'py, PyAny>) -> Self {
+    pub fn new(from: Borrowed<'a, 'py, PyAny>, classinfo: ClassInfoResolver) -> Self {
         Self { from, classinfo }
     }
 }
@@ -36,10 +36,9 @@ impl<'a, 'py> CastError<'a, 'py> {
 /// of the original object.
 ///
 /// The original object can be retrieved using [`into_inner`][CastIntoError::into_inner].
-#[derive(Debug)]
 pub struct CastIntoError<'py> {
     from: Bound<'py, PyAny>,
-    classinfo: Bound<'py, PyAny>,
+    classinfo: ClassInfoResolver,
 }
 
 impl<'py> CastIntoError<'py> {
@@ -48,7 +47,7 @@ impl<'py> CastIntoError<'py> {
     ///
     /// Equivalent to [`CastError::new`] for owned objects.
     #[inline]
-    pub fn new(from: Bound<'py, PyAny>, classinfo: Bound<'py, PyAny>) -> Self {
+    pub fn new(from: Bound<'py, PyAny>, classinfo: ClassInfoResolver) -> Self {
         Self { from, classinfo }
     }
 
@@ -83,9 +82,10 @@ impl PyErrArguments for CastErrorArguments {
 /// Convert `CastError` to Python `TypeError`.
 impl core::convert::From<CastError<'_, '_>> for PyErr {
     fn from(err: CastError<'_, '_>) -> PyErr {
+        let py = err.from.py();
         let args = CastErrorArguments {
             from: err.from.to_owned().unbind(),
-            classinfo: err.classinfo.unbind(),
+            classinfo: (err.classinfo)(py).unbind(),
         };
 
         exceptions::PyTypeError::new_err(args)
@@ -94,11 +94,20 @@ impl core::convert::From<CastError<'_, '_>> for PyErr {
 
 impl core::error::Error for CastError<'_, '_> {}
 
+impl core::fmt::Debug for CastError<'_, '_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("CastError")
+            .field("from", &self.from)
+            .field("classinfo", &(self.classinfo)(self.from.py()))
+            .finish()
+    }
+}
+
 impl core::fmt::Display for CastError<'_, '_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> Result<(), core::fmt::Error> {
         DisplayCastError {
             from: &self.from,
-            classinfo: &self.classinfo,
+            classinfo: &(self.classinfo)(self.from.py()),
         }
         .fmt(f)
     }
@@ -107,9 +116,10 @@ impl core::fmt::Display for CastError<'_, '_> {
 /// Convert `CastIntoError` to Python `TypeError`.
 impl core::convert::From<CastIntoError<'_>> for PyErr {
     fn from(err: CastIntoError<'_>) -> PyErr {
+        let py = err.from.py();
         let args = CastErrorArguments {
-            from: err.from.to_owned().unbind(),
-            classinfo: err.classinfo.unbind(),
+            from: err.from.unbind(),
+            classinfo: (err.classinfo)(py).unbind(),
         };
 
         exceptions::PyTypeError::new_err(args)
@@ -118,11 +128,20 @@ impl core::convert::From<CastIntoError<'_>> for PyErr {
 
 impl core::error::Error for CastIntoError<'_> {}
 
+impl core::fmt::Debug for CastIntoError<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("CastIntoError")
+            .field("from", &self.from)
+            .field("classinfo", &(self.classinfo)(self.from.py()))
+            .finish()
+    }
+}
+
 impl core::fmt::Display for CastIntoError<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> Result<(), core::fmt::Error> {
         DisplayCastError {
-            from: &self.from.to_owned(),
-            classinfo: &self.classinfo,
+            from: &self.from,
+            classinfo: &(self.classinfo)(self.from.py()),
         }
         .fmt(f)
     }
@@ -178,8 +197,10 @@ impl core::fmt::Display for DisplayClassInfo<'_, '_> {
 
 #[cfg(test)]
 mod tests {
+    use alloc::string::ToString;
+
     use crate::{
-        PyTypeInfo,
+        PyTypeCheck,
         types::{PyBool, PyString},
     };
 
@@ -189,8 +210,7 @@ mod tests {
     fn test_display_cast_error() {
         Python::attach(|py| {
             let obj = PyBool::new(py, true).to_any();
-            let classinfo = py.get_type::<PyString>().into_any();
-            let err = CastError::new(obj, classinfo);
+            let err = CastError::new(obj, PyString::classinfo_object);
             assert_eq!(err.to_string(), "'bool' object is not an instance of 'str'");
         })
     }
@@ -199,8 +219,7 @@ mod tests {
     fn test_display_cast_error_with_none() {
         Python::attach(|py| {
             let obj = py.None().into_bound(py);
-            let classinfo = py.get_type::<PyString>().into_any();
-            let err = CastError::new(obj.as_borrowed(), classinfo);
+            let err = CastError::new(obj.as_borrowed(), PyString::classinfo_object);
             assert_eq!(err.to_string(), "'None' is not an instance of 'str'");
         })
     }
@@ -209,16 +228,11 @@ mod tests {
     fn test_display_cast_error_with_tuple() {
         Python::attach(|py| {
             let obj = PyBool::new(py, true).to_any();
-            let classinfo = PyTuple::new(
-                py,
-                &[
-                    py.get_type::<PyString>().into_any(),
-                    crate::types::PyNone::type_object(py).into_any(),
-                ],
-            )
-            .unwrap()
-            .into_any();
-            let err = CastError::new(obj, classinfo);
+            let err = CastError::new(obj, |py| {
+                PyTuple::new(py, [py.get_type::<PyString>(), PyNone::type_object(py)])
+                    .unwrap()
+                    .into_any()
+            });
             assert_eq!(
                 err.to_string(),
                 "'bool' object is not an instance of 'str | None'"
@@ -230,8 +244,7 @@ mod tests {
     fn test_display_cast_into_error() {
         Python::attach(|py| {
             let obj = PyBool::new(py, true).to_any();
-            let classinfo = py.get_type::<PyString>().into_any();
-            let err = CastIntoError::new(obj.to_owned(), classinfo);
+            let err = CastIntoError::new(obj.to_owned(), PyString::classinfo_object);
             assert_eq!(err.to_string(), "'bool' object is not an instance of 'str'");
         })
     }
@@ -240,8 +253,7 @@ mod tests {
     fn test_pyerr_from_cast_error() {
         Python::attach(|py| {
             let obj = PyBool::new(py, true).to_any();
-            let classinfo = py.get_type::<PyString>().into_any();
-            let err = CastError::new(obj, classinfo);
+            let err = CastError::new(obj, PyString::classinfo_object);
             let py_err: PyErr = err.into();
             assert_eq!(
                 py_err.to_string(),
@@ -254,8 +266,7 @@ mod tests {
     fn test_pyerr_from_cast_into_error() {
         Python::attach(|py| {
             let obj = PyBool::new(py, true).to_any();
-            let classinfo = py.get_type::<PyString>().into_any();
-            let err = CastIntoError::new(obj.to_owned(), classinfo);
+            let err = CastIntoError::new(obj.to_owned(), PyString::classinfo_object);
             let py_err: PyErr = err.into();
             assert_eq!(
                 py_err.to_string(),

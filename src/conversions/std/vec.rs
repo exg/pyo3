@@ -2,7 +2,7 @@
 use crate::inspect::{PyStaticExpr, type_hint_identifier, type_hint_subscript};
 use crate::platform::prelude::*;
 use crate::{
-    Borrowed, CastError, PyResult, PyTypeInfo,
+    Borrowed, CastError, PyResult, PyTypeCheck,
     conversion::{FromPyObject, FromPyObjectOwned, FromPyObjectSequence, IntoPyObject},
     exceptions::PyTypeError,
     ffi,
@@ -88,7 +88,7 @@ where
     // to support this function and if not, we will only fail extraction safely.
     // SAFETY: passing valid pointer to python API
     if unsafe { ffi::PySequence_Check(obj.as_ptr()) } == 0 {
-        return Err(CastError::new(obj, PySequence::type_object(obj.py()).into_any()).into());
+        return Err(CastError::new(obj, PySequence::classinfo_object).into());
     }
 
     let mut v = Vec::with_capacity(obj.len().unwrap_or(0));
